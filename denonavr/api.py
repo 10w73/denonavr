@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Hashable
 from io import BytesIO
-from typing import Callable, DefaultDict, Dict, List, Optional, Set, Tuple
+from typing import Awaitable, Callable, DefaultDict, Dict, List, Optional, Set, Tuple
 
 import attr
 import httpx
@@ -429,13 +429,12 @@ class DenonAVRTelnetProtocol(asyncio.Protocol):
             return False
         return not self.transport.is_closing()
 
-    def write(self, data: str) -> None:
-        """Write data to the transport."""
-        if self.transport is None:
-            return
-        if self.transport.is_closing():
-            return
+    def write(self, data: str) -> bool:
+        """Return whether data was submitted to the transport buffer, not acknowledged."""
+        if self.transport is None or self.transport.is_closing():
+            return False
         self.transport.write(data.encode("utf-8"))
+        return True
 
     def close(self) -> None:
         """Close the connection."""
@@ -873,32 +872,43 @@ class DenonAVRTelnetApi:
         command: str,
         skip_confirmation: bool = False,
         confirmation_timeout: Optional[float] = None,
+        *,
+        pre_dispatch: Optional[Callable[[], Awaitable[bool]]] = None,
+        on_dispatched: Optional[Callable[[], None]] = None,
     ) -> None:
-        """Send one telnet command to the receiver."""
+        """Send one command, optionally revalidating after the native queue wait."""
         if confirmation_timeout is None:
             confirmation_timeout = self._send_confirmation_timeout
 
         async with self._send_lock:
-            if not skip_confirmation:
-                self._send_confirmation_command = command
-                self._send_confirmation_event.clear()
+            if pre_dispatch is not None and not await pre_dispatch():
+                return
             if not self.connected or not self.healthy:
                 raise AvrProcessingError(
                     f"Error sending command {command}. Telnet connected: "
                     f"{self.connected}, Connection healthy: {self.healthy}"
                 )
-            self._protocol.write(f"{command}\r")
             if not skip_confirmation:
-                try:
-                    await asyncio.wait_for(
-                        self._send_confirmation_event.wait(),
-                        confirmation_timeout,
-                    )
-                except asyncio.TimeoutError:
-                    _LOGGER.debug(
-                        "Timeout waiting for confirmation of command: %s", command
-                    )
-                finally:
+                self._send_confirmation_command = command
+                self._send_confirmation_event.clear()
+            try:
+                submitted = self._protocol.write(f"{command}\r")
+                if (pre_dispatch is not None or on_dispatched is not None) and not submitted:
+                    raise AvrProcessingError("Transport did not accept command")
+                if submitted and on_dispatched is not None:
+                    on_dispatched()
+                if not skip_confirmation:
+                    try:
+                        await asyncio.wait_for(
+                            self._send_confirmation_event.wait(),
+                            confirmation_timeout,
+                        )
+                    except asyncio.TimeoutError:
+                        _LOGGER.debug(
+                            "Timeout waiting for confirmation of command: %s", command
+                        )
+            finally:
+                if not skip_confirmation:
                     self._send_confirmation_command = ""
 
     async def async_send_commands(
@@ -906,13 +916,27 @@ class DenonAVRTelnetApi:
         *commands: str,
         skip_confirmation: bool = False,
         confirmation_timeout: Optional[float] = None,
+        pre_dispatch: Optional[Callable[[], Awaitable[bool]]] = None,
+        on_dispatched: Optional[Callable[[], None]] = None,
     ) -> None:
-        """Send telnet commands to the receiver."""
+        """Send commands; optional hooks run under the native send lock.
+
+        pre_dispatch must only validate current state: do not await another
+        receiver command or perform blocking work. on_dispatched is synchronous,
+        should not raise, and reports transport-buffer submission, not a receiver
+        acknowledgement. No await separates a successful preflight from the
+        final connection check, write and notification.
+
+        Hooks run separately for each command. A veto skips that command only;
+        sending a batch is not transactional.
+        """
         for command in commands:
             await self._async_send_command(
                 command,
                 skip_confirmation=skip_confirmation,
                 confirmation_timeout=confirmation_timeout,
+                pre_dispatch=pre_dispatch,
+                on_dispatched=on_dispatched,
             )
 
     def send_commands(

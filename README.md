@@ -7,6 +7,33 @@
 
 Automation Library for Denon AVR receivers
 
+## rebi dispatch-guard fork
+
+This fork adds optional native dispatch hooks to `async_dialog_enhancer`:
+
+```python
+await receiver.soundmode.async_dialog_enhancer(
+    "Off", pre_dispatch=validate_current, on_dispatched=record_submission
+)
+```
+
+`pre_dispatch` is an async no-argument predicate evaluated under the native
+Telnet send lock after queue waits. False skips the command without writing or
+notifying. `on_dispatched` is synchronous and runs only after successful transport
+buffer submission, before waiting for native confirmation. It does **not** imply
+receiver acknowledgement or physical application. No await separates the final
+connection check, buffer write and dispatch notification.
+
+Preflight must not send another receiver command, perform blocking work, or await
+network/database/model calls while holding the send lock. The notification should
+not raise; if it does, the write has already been submitted and is not retried.
+Guarded calls require Telnet and never fall back to HTTP. Calls without hooks keep
+the existing `None` return and manual HTTP fallback. The same optional hooks are
+available on `telnet_api.async_send_commands`, evaluated independently per command;
+a veto skips that command and does not make a batch transactional. Low-level
+`DenonAVRTelnetProtocol.write` now returns whether bytes entered the transport
+buffer. Existing callers may continue to ignore that return value.
+
 ## Installation
 
 Use pip:

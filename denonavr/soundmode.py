@@ -11,7 +11,7 @@ import asyncio
 import logging
 from collections.abc import Hashable
 from copy import deepcopy
-from typing import Dict, List, Literal, Optional, get_args
+from typing import Awaitable, Callable, Dict, List, Literal, Optional, get_args
 
 import attr
 
@@ -1049,8 +1049,19 @@ class DenonAVRSoundMode(DenonAVRFoundation):
         else:
             await self.async_loudness_management_on()
 
-    async def async_dialog_enhancer(self, level: DialogEnhancerLevels) -> None:
-        """Set Dialog Enhancer level."""
+    async def async_dialog_enhancer(
+        self,
+        level: DialogEnhancerLevels,
+        *,
+        pre_dispatch: Optional[Callable[[], Awaitable[bool]]] = None,
+        on_dispatched: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Set Dialog Enhancer; guarded calls require a live Telnet transport.
+
+        Optional hooks use async_send_commands' dispatch contract. HTTP fallback
+        is retained only for calls without hooks, since its transport cannot
+        provide this guarded buffer-submission boundary.
+        """
         if level not in self._dialog_enhancer_levels:
             raise AvrCommandError(f"{level} is not a valid dialog enhancer level")
 
@@ -1059,8 +1070,12 @@ class DenonAVRSoundMode(DenonAVRFoundation):
             await self._device.telnet_api.async_send_commands(
                 self._device.telnet_commands.command_dialog_enhancer.format(
                     level=level_mapped
-                )
+                ),
+                pre_dispatch=pre_dispatch,
+                on_dispatched=on_dispatched,
             )
+        elif pre_dispatch is not None or on_dispatched is not None:
+            raise AvrProcessingError("Guarded dialog enhancement requires Telnet")
         else:
             await self._device.api.async_get_command(
                 self._device.urls.command_dialog_enhancer.format(level=level_mapped)
