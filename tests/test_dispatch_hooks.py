@@ -287,3 +287,29 @@ async def test_empty_batch_does_not_invoke_callbacks_or_write(native):
     pre_dispatch.assert_not_awaited()
     on_dispatched.assert_not_called()
     assert not transport.writes and api._send_confirmation_command == ""
+
+
+@pytest.mark.parametrize("command,unrelated,reply", [
+    ("PSTRE ?", "PSBAS 47", "PSTRE 46"),
+    ("PSBAS ?", "PSTONE CTRL ON", "PSBAS 47"),
+    ("PSTONE CTRL ?", "PSDEH MED", "PSTONE CTRL ON"),
+    ("PSDEH ?", "PSMULTEQ:AUDYSSEY", "PSDEH MED"),
+    ("PSMULTEQ: ?", "PSDYNEQ OFF", "PSMULTEQ:FLAT"),
+    ("PSDEL ?", "PSDELAY 10", "PSDEL 05"),
+    ("PSSWL ?", "PSSWR ON", "PSSWL1 50"),
+    ("PSSWL2 50", "PSSWL1 50", "PSSWL2 50"),
+    ("PSDEH OFF", "PSBAS 47", "PSDEH OFF"),
+])
+async def test_sound_parameter_confirmation_waits_for_its_own_reply(
+    native, command, unrelated, reply,
+):
+    """Different PS parameters can arrive interleaved during an input change."""
+    _, api, protocol, _ = native
+
+    def dispatched():
+        protocol.data_received((unrelated + "\r").encode())
+        assert not api._send_confirmation_event.is_set()
+        protocol.data_received((reply + "\r").encode())
+        assert api._send_confirmation_event.is_set()
+
+    await api.async_send_commands(command, on_dispatched=dispatched)

@@ -862,10 +862,21 @@ class DenonAVRTelnetApi:
         if len(message) < 3:
             return
         command = self._send_confirmation_command
-        if self._get_event(message) == self._get_event(self._send_confirmation_command):
-            self._send_confirmation_command = ""
-            self._send_confirmation_event.set()
-            _LOGGER.debug("Command %s confirmed", command)
+        if not command or self._get_event(message) != self._get_event(command):
+            return
+        if command.startswith("PS"):
+            # Sound parameters share the PS event. During input recall their
+            # replies interleave, so a bass report cannot confirm treble.
+            parameter = command.partition(" ")[0].partition(":")[0]
+            reported = message.partition(" ")[0].partition(":")[0]
+            # The subwoofer group query returns one report per channel.
+            if command == "PSSWL ?":
+                reported = reported.rstrip("0123456789")
+            if reported != parameter:
+                return
+        self._send_confirmation_command = ""
+        self._send_confirmation_event.set()
+        _LOGGER.debug("Command %s confirmed", command)
 
     async def _async_send_command(
         self,
