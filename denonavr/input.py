@@ -556,8 +556,6 @@ class DenonAVRInput(DenonAVRFoundation):
             except AttributeError:
                 continue
 
-        self._replace_duplicate_sources(renamed_sources)
-
         return renamed_sources, deleted_sources
 
     async def async_get_changed_sources_status_xml(
@@ -646,8 +644,6 @@ class DenonAVRInput(DenonAVRFoundation):
             except IndexError:
                 _LOGGER.error("List of deleted sources incomplete, continuing anyway")
 
-        self._replace_duplicate_sources(renamed_sources)
-
         return renamed_sources, deleted_sources
 
     async def async_update_inputfuncs(
@@ -713,6 +709,10 @@ class DenonAVRInput(DenonAVRFoundation):
             for deleted_source in deleted_sources.items():
                 if deleted_source[1] == "DEL":
                     receiver_sources.pop(deleted_source[0], None)
+                    renamed_sources.pop(deleted_source[0], None)
+
+        # Hidden inputs may legitimately share a visible input's label.
+        self._replace_duplicate_sources(renamed_sources)
 
         # Rebuild the sources lists
         input_func_map = {}
@@ -777,6 +777,8 @@ class DenonAVRInput(DenonAVRFoundation):
             for deleted_source in deleted_sources.items():
                 if deleted_source[1] == "DEL":
                     receiver_sources.pop(deleted_source[0], None)
+
+        self._replace_duplicate_sources(receiver_sources)
 
         # Rebuild the sources lists
         input_func_map = {}
